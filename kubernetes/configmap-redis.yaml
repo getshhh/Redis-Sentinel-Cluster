@@ -1,0 +1,150 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: redis-config
+  namespace: redis-cluster
+data:
+  redis-master.conf: |
+    bind 0.0.0.0
+    protected-mode no
+    port 6379
+    requirepass ${REDIS_PASSWORD}
+    masterauth ${REDIS_PASSWORD}
+    dir /data
+    appendonly yes
+    appendfsync everysec
+    save 900 1
+    save 300 10
+    tcp-keepalive 60
+    logfile ""
+    daemonize no
+    replica-announce-ip ${POD_IP}
+    replica-announce-port 6379
+  redis-replica.conf: |
+    bind 0.0.0.0
+    protected-mode no
+    port 6379
+    requirepass ${REDIS_PASSWORD}
+    masterauth ${REDIS_PASSWORD}
+    replicaof ${MASTER_HOST} 6379
+    replica-announce-ip ${POD_IP}
+    replica-announce-port 6379
+    replica-priority 100
+    dir /data
+    appendonly yes
+    appendfsync everysec
+    save 900 1
+    save 300 10
+    tcp-keepalive 60
+    logfile ""
+    daemonize no
+  sentinel.conf: |
+    port 26379
+    dir /data
+    protected-mode no
+    daemonize no
+    logfile ""
+    sentinel monitor mymaster ${MASTER_HOST} 6379 ${SENTINEL_QUORUM}
+    sentinel down-after-milliseconds mymaster ${SENTINEL_DOWN_AFTER_MS}
+    sentinel failover-timeout mymaster ${SENTINEL_FAILOVER_TIMEOUT_MS}
+    sentinel parallel-syncs mymaster ${SENTINEL_PARALLEL_SYNCS}
+    sentinel auth-pass mymaster ${REDIS_PASSWORD}
+    sentinel resolve-hostnames yes
+    sentinel announce-ip ${POD_IP}
+    sentinel announce-port 26379
+  init-script.sh: |
+    #!/bin/sh
+    set -e
+    
+    POD_NAME="${HOSTNAME:-$(hostname)}"
+    POD_IP="${POD_IP:-$(hostname -i)}"
+    ROLE="${ROLE:-}"
+    MASTER_HOST="${MASTER_HOST:-}"
+    NAMESPACE="${POD_NAMESPACE:-redis-cluster}"
+    SERVICE_NAME="${STATEFULSET_SERVICE:-redis}"
+    BASE_NAME="${POD_NAME%-*}"
+    POD_INDEX="$(echo "$POD_NAME" | awk -F'-' '{print $NF}')"
+    if ! echo "$POD_INDEX" | grep -Eq '^[0-9]+$'; then
+      POD_INDEX=""
+    fi
+
+    if [ -z "$ROLE" ] && [ -n "$POD_INDEX" ]; then
+      if [ "$POD_INDEX" = "0" ]; then
+        ROLE="master"
+      else
+        ROLE="replica"
+      fi
+    fi
+
+    if [ -z "$ROLE" ]; then
+      ROLE="replica"
+    fi
+
+    if [ -z "$SERVICE_NAME" ]; then
+      SERVICE_NAME="$BASE_NAME"
+    fi
+
+    if [ -z "$MASTER_HOST" ]; then
+      MASTER_HOST="${BASE_NAME}-0.${SERVICE_NAME}.${NAMESPACE}.svc.cluster.local"
+    fi
+    SENTINEL_QUORUM="${SENTINEL_QUORUM:-2}"
+    SENTINEL_DOWN_AFTER_MS="${SENTINEL_DOWN_AFTER_MS:-5000}"
+    SENTINEL_FAILOVER_TIMEOUT_MS="${SENTINEL_FAILOVER_TIMEOUT_MS:-10000}"
+    SENTINEL_PARALLEL_SYNCS="${SENTINEL_PARALLEL_SYNCS:-1}"
+    
+    if [ -z "$REDIS_PASSWORD" ]; then
+      echo "Ошибка: переменная REDIS_PASSWORD не задана"
+      exit 1
+    fi
+    
+    if [ "$ROLE" = "master" ]; then
+      sed "s/\${REDIS_PASSWORD}/$REDIS_PASSWORD/g" /etc/redis/redis-master.conf | \
+      sed "s/\${POD_IP}/$POD_IP/g" > /tmp/redis.conf
+    else
+      echo "Ожидание доступности мастера $MASTER_HOST..."
+      until MASTER_IP=$(getent hosts "$MASTER_HOST" | awk '{print $1}'); do
+        sleep 2
+      done
+      sed "s/\${REDIS_PASSWORD}/$REDIS_PASSWORD/g" /etc/redis/redis-replica.conf | \
+      sed "s/\${MASTER_HOST}/$MASTER_HOST/g" | \
+      sed "s/\${POD_IP}/$POD_IP/g" > /tmp/redis.conf
+    fi
+    
+    sed "s/\${REDIS_PASSWORD}/$REDIS_PASSWORD/g" /etc/redis/sentinel.conf | \
+    sed "s/\${MASTER_HOST}/$MASTER_HOST/g" | \
+    sed "s/\${POD_IP}/$POD_IP/g" | \
+    sed "s/\${SENTINEL_QUORUM}/$SENTINEL_QUORUM/g" | \
+    sed "s/\${SENTINEL_DOWN_AFTER_MS}/$SENTINEL_DOWN_AFTER_MS/g" | \
+    sed "s/\${SENTINEL_FAILOVER_TIMEOUT_MS}/$SENTINEL_FAILOVER_TIMEOUT_MS/g" | \
+    sed "s/\${SENTINEL_PARALLEL_SYNCS}/$SENTINEL_PARALLEL_SYNCS/g" > /tmp/sentinel.conf
+    
+    # Функция обработки сигналов
+    cleanup() {
+      echo "Получен сигнал завершения..."
+      kill $REDIS_PID $SENTINEL_PID 2>/dev/null || true
+      wait
+      exit 0
+    }
+    trap cleanup SIGTERM SIGINT
+    
+    
+    redis-server /tmp/redis.conf &
+    REDIS_PID=$!
+
+    echo "Ожидание готовности Redis..."
+    for i in $(seq 1 30); do
+      if redis-cli -a "$REDIS_PASSWORD" ping > /dev/null 2>&1; then
+        echo "Redis готов"
+        break
+      fi
+      sleep 1
+    done
+    
+
+    echo "Запуск Sentinel..."
+    redis-sentinel /tmp/sentinel.conf &
+    SENTINEL_PID=$!
+    
+
+    wait $REDIS_PID $SENTINEL_PID
+

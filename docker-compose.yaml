@@ -1,0 +1,67 @@
+
+services:
+  redis-0:
+    build: ./docker
+    hostname: redis-0
+    container_name: redis-0
+    environment:
+      ROLE: master
+      MASTER_NODE_ID: "0"
+      MASTER_SERVICE_NAME: redis-0
+      REDIS_PASSWORD: zagariypass
+      HOST_PREFIX: ubuntu-Zagariy
+      INTERNAL_DOMAIN: mcs.local
+      SENTINEL_QUORUM: "2"
+      SENTINEL_DOWN_AFTER_MS: "5000"
+      SENTINEL_FAILOVER_TIMEOUT_MS: "10000"
+      SENTINEL_PARALLEL_SYNCS: "1"
+    ports:
+      - "6379:6379"
+      - "26379:26379"
+    networks:
+      - redis-net
+
+  redis-1:
+    build: ./docker
+    hostname: redis-1
+    container_name: redis-1
+    environment:
+      ROLE: replica
+      MASTER_NODE_ID: "0"
+      MASTER_SERVICE_NAME: redis-0
+      REDIS_PASSWORD: zagariypass
+      HOST_PREFIX: ubuntu-Zagariy
+      INTERNAL_DOMAIN: mcs.local
+      SENTINEL_QUORUM: "2"
+      SENTINEL_DOWN_AFTER_MS: "5000"
+      SENTINEL_FAILOVER_TIMEOUT_MS: "10000"
+      SENTINEL_PARALLEL_SYNCS: "1"
+    depends_on:
+      - redis-0
+    networks:
+      - redis-net
+
+  redis-2:
+    build: ./docker
+    hostname: redis-2
+    container_name: redis-2
+    environment:
+      ROLE: replica
+      MASTER_NODE_ID: "0"
+      MASTER_SERVICE_NAME: redis-0
+      REDIS_PASSWORD: zagariypass
+      HOST_PREFIX: ubuntu-Zagariy
+      INTERNAL_DOMAIN: mcs.local
+      SENTINEL_QUORUM: "2"
+      SENTINEL_DOWN_AFTER_MS: "5000"
+      SENTINEL_FAILOVER_TIMEOUT_MS: "10000"
+      SENTINEL_PARALLEL_SYNCS: "1"
+    depends_on:
+      - redis-0
+    networks:
+      - redis-net
+
+networks:
+  redis-net:
+    driver: bridge
+
